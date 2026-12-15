@@ -664,6 +664,8 @@ void C_ServerActivate_Post(edict_t *pEdictList, int edictCount, int clientMax)
 	if (g_activated)
 		RETURN_META(MRES_IGNORED);
 
+	g_levelChangeQueuedFrame = -1;
+
 	for (int i = 1; i <= gpGlobals->maxClients; ++i)
 	{
 		CPlayer	*pPlayer = GET_PLAYER_POINTER_I(i);
@@ -1236,6 +1238,8 @@ void C_ClientCommand(edict_t *pEntity)
 
 void C_StartFrame_Post(void)
 {
+	g_frameCount++;
+
 	if (g_auth_time < gpGlobals->time)
 	{
 		g_auth_time = gpGlobals->time + 0.7f;
