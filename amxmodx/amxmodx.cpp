@@ -2080,6 +2080,61 @@ static cell AMX_NATIVE_CALL user_slap(AMX *amx, cell *params) /* 2 param */
 	return 0;
 }
 
+// A plugin that queues a level change and then calls server_exec() makes the
+// engine change the map while that plugin is still running: its tasks and its
+// code are freed under it and the server hangs. The queued command runs by
+// itself on the next frame, so server_exec() is skipped until it has.
+int g_levelChangeQueuedFrame = -1;
+int g_frameCount = 0;
+
+static bool IsLevelChangeCommand(const char *text)
+{
+	static const char *const names[] = { "changelevel", "changelevel2", "map", "restart", "reload" };
+
+	const char *p = text;
+	while (*p)
+	{
+		while (*p == ' ' || *p == '\t' || *p == ';' || *p == '\n' || *p == '\r')
+			p++;
+
+		bool quoted = (*p == '"');
+		if (quoted)
+			p++;
+
+		const char *start = p;
+		while (*p && *p != ' ' && *p != '\t' && *p != ';' && *p != '\n' && *p != '\r' && *p != '"')
+			p++;
+
+		size_t length = p - start;
+		for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		{
+			if (strlen(names[i]) != length)
+				continue;
+
+			size_t j = 0;
+			while (j < length && tolower((unsigned char)start[j]) == names[i][j])
+				j++;
+
+			if (j == length)
+				return true;
+		}
+
+		if (quoted && *p == '"')
+			p++;
+
+		// Rest of this command: a semicolon inside quotes does not end it.
+		quoted = false;
+		while (*p && *p != '\n' && (quoted || *p != ';'))
+		{
+			if (*p == '"')
+				quoted = !quoted;
+			p++;
+		}
+	}
+
+	return false;
+}
+
 static cell AMX_NATIVE_CALL server_cmd(AMX *amx, cell *params) /* 1 param */
 {
 	int len;
@@ -2088,6 +2143,9 @@ static cell AMX_NATIVE_CALL server_cmd(AMX *amx, cell *params) /* 1 param */
 
 	cmd[len++] = '\n';
 	cmd[len] = 0;
+
+	if (IsLevelChangeCommand(cmd))
+		g_levelChangeQueuedFrame = g_frameCount;
 
 	SERVER_COMMAND(cmd);
 
@@ -2731,6 +2789,8 @@ static cell AMX_NATIVE_CALL engine_changelevel(AMX *amx, cell *params)
 
 	// Same as calling "changelevel" command but will trigger "server_changelevel" AMXX forward as well.
 	// Filling second param will call "changelevel2" command, but this is not usable in multiplayer game.
+	// The engine queues this as a "changelevel" command too.
+	g_levelChangeQueuedFrame = g_frameCount;
 	g_pEngTable->pfnChangeLevel(new_map.chars(), NULL);
 
 	return 1;
@@ -2785,6 +2845,14 @@ static cell AMX_NATIVE_CALL get_user_time(AMX *amx, cell *params) /* 1 param */
 
 static cell AMX_NATIVE_CALL server_exec(AMX *amx, cell *params)
 {
+	// Queued on frame N, the command has run by the end of frame N+1.
+	if (g_levelChangeQueuedFrame >= 0 && g_frameCount - g_levelChangeQueuedFrame <= 1)
+	{
+		CPluginMngr::CPlugin *plugin = g_plugins.findPluginFast(amx);
+		AMXXLOG_Log("[AMXX] server_exec() skipped: a level change is queued (plugin \"%s\")", plugin->getName());
+		return 0;
+	}
+
 	SERVER_EXECUTE();
 	return 1;
 }
